@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>泰语单词 AI 助手</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fadeIn { animation: fadeIn 0.3s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen text-gray-800">
+
+    <nav class="bg-blue-600 text-white shadow-lg p-4">
+        <div class="container mx-auto flex justify-between items-center">
+            <h1 class="text-xl font-bold"><i class="fas fa-language mr-2"></i>Thai NLP Dashboard</h1>
+            <div id="stats-summary" class="text-sm bg-blue-700 px-3 py-1 rounded-full">
+                加载统计中...
+            </div>
+        </div>
+    </nav>
+
+    <main class="container mx-auto py-8 px-4">
+        <section class="bg-white rounded-xl shadow-md p-6 mb-8">
+            <h2 class="text-lg font-semibold mb-4">单词查询 / 批量生成</h2>
+            <div class="flex flex-col md:flex-row gap-4">
+                <input type="text" id="word-input" placeholder="输入泰语单词，多个请用逗号分隔..." 
+                       class="flex-1 border rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                <button onclick="handleSearch()" id="search-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg transition duration-200">
+                    <i class="fas fa-magic mr-2"></i>开始生成
+                </button>
+            </div>
+            <p class="text-xs text-gray-400 mt-2">提示：支持分片处理，一次最多可输入 50 个单词</p>
+        </section>
+
+        <div class="flex border-b mb-6">
+            <button onclick="switchTab('search')" id="tab-search" class="px-6 py-2 border-b-2 border-blue-600 text-blue-600 font-semibold transition-all">
+                <i class="fas fa-search mr-2"></i>在线搜索
+            </button>
+            <button onclick="switchTab('history')" id="tab-history" class="px-6 py-2 text-gray-500 hover:text-blue-600 transition-all">
+                <i class="fas fa-history mr-2"></i>本地词库 (SQLite)
+            </button>
+        </div>
+
+        <section id="history-panel" class="hidden animate-fadeIn mb-8">
+            <div class="bg-white rounded-xl shadow-md p-6">
+                <div class="flex justify-between items-center mb-6 border-b pb-4">
+                    <div>
+                        <h2 class="text-lg font-semibold text-gray-700">本地历史词库</h2>
+                        <p class="text-xs text-gray-400 mt-1">存储在 SQLite 中的永久字典条目</p>
+                    </div>
+                    <div class="bg-blue-100 text-blue-600 px-4 py-2 rounded-lg font-bold text-sm">
+                        共计 <span id="cache-count">0</span> 个单词
+                    </div>
+                </div>
+                
+                <div class="mb-4">
+                    <input type="text" id="filter-history" oninput="filterHistory()" placeholder="在历史库中搜索..." 
+                        class="w-full border rounded-lg px-3 py-1 text-sm outline-none focus:ring-1 focus:ring-blue-400">
+                </div>
+
+                <div id="word-tags-container" class="flex flex-wrap gap-2 max-h-60 overflow-y-auto p-2">
+                    <p class="text-gray-400 italic text-sm">正在同步本地数据...</p>
+                </div>
+                
+                <div class="mt-4 text-right">
+                    <button onclick="loadWordList()" class="text-blue-500 hover:text-blue-700 text-xs">
+                        <i class="fas fa-sync-alt mr-1"></i> 强制刷新列表
+                    </button>
+                </div>
+
+                <div class="mt-4 flex justify-between items-center border-t pt-4">
+                    <p class="text-[10px] text-gray-400">注意：强制同步将清空本地所有未同步到云端的临时修改。</p>
+                    <button onclick="forceSyncFromFirebase()" 
+                            class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 px-3 py-1 rounded text-xs transition-colors">
+                        <i class="fas fa-sync-alt mr-1"></i> 强制从 Firebase 覆盖本地
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <div id="loader" class="hidden flex justify-center my-8">
+            <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+        </div>
+
+        <section id="search-section">
+            <div id="results-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+        </section>
+    </main>
+
+    <script>
+        // 1. 获取统计数据
+        /*
+        async function updateStats() {
+            try {
+                const res = await fetch('/api/admin/stats');
+                const stats = await res.json();
+                document.getElementById('stats-summary').innerHTML = 
+                    `<i class="fas fa-coins mr-1"></i> 已消耗: ${stats.tokens} Tokens | 预估: $${stats.cost.toFixed(4)}`;
+            } catch (e) { console.error("Stats update failed"); }
+        }*/
+        async function updateStats() {
+            try {
+                const res = await fetch('/api/admin/stats');
+                const stats = await res.json();
+                
+                // 假设您在后端增加了一个获取队列长度的接口 /api/admin/queue-count
+                const qRes = await fetch('/api/admin/queue-count');
+                const qData = await qRes.json();
+
+                document.getElementById('stats-summary').innerHTML = 
+                    `<i class="fas fa-coins mr-1"></i> Tokens: ${stats.tokens} | 
+                    <i class="fas fa-cloud-upload-alt ml-2 mr-1"></i> 待同步: ${qData.count}`;
+            } catch (e) { /* ... */ }
+        }
+
+        
+
+        // 全局变量存储历史清单，方便本地过滤
+let fullHistoryList = [];
+
+async function loadWordList() {
+    const container = document.getElementById('word-tags-container');
+    const countBadge = document.getElementById('cache-count');
+    
+    try {
+        const res = await fetch('/api/words/list');
+        fullHistoryList = await res.json();
+        
+        // 更新总数统计
+        countBadge.innerText = fullHistoryList.length;
+
+        if (fullHistoryList.length === 0) {
+            container.innerHTML = '<p class="text-gray-400 italic text-sm">本地词库空空如也...</p>';
+            return;
+        }
+
+        renderHistoryTags(fullHistoryList);
+    } catch (e) {
+        console.error("加载历史词库失败", e);
+    }
+}
+
+// public/index.html 中的脚本部分
+
+function switchTab(tab) {
+    const searchSection = document.getElementById('search-section');
+    const historyPanel = document.getElementById('history-panel');
+    const tabSearch = document.getElementById('tab-search');
+    const tabHistory = document.getElementById('tab-history');
+
+    if (tab === 'search') {
+        searchSection.classList.remove('hidden');
+        historyPanel.classList.add('hidden');
+        tabSearch.className = "px-6 py-2 border-b-2 border-blue-600 text-blue-600 font-semibold transition-all";
+        tabHistory.className = "px-6 py-2 text-gray-400 hover:text-blue-600 transition-all";
+    } else {
+        searchSection.classList.add('hidden');
+        historyPanel.classList.remove('hidden');
+        tabHistory.className = "px-6 py-2 border-b-2 border-blue-600 text-blue-600 font-semibold transition-all";
+        tabSearch.className = "px-6 py-2 text-gray-400 hover:text-blue-600 transition-all";
+        
+        // 关键：切换到历史标签时刷新数据
+        refreshCacheStats(); 
+    }
+}
+
+// 加载并显示缓存总数
+async function refreshCacheStats() {
+    try {
+        const res = await fetch('/api/words/list');
+        const list = await res.json();
+        
+        // 更新 UI 上的总数显示
+        const countEl = document.getElementById('cache-count');
+        if (countEl) countEl.innerText = list.length;
+
+        // 渲染列表
+        const container = document.getElementById('word-tags-container');
+        if (list.length === 0) {
+            container.innerHTML = '<p class="text-gray-400 italic text-sm">暂无缓存</p>';
+        } else {
+            container.innerHTML = list.map(item => `
+                <button onclick="fetchLocalDetail('${item.thai_word}')" 
+                    class="px-3 py-1 bg-white border border-blue-200 text-blue-600 rounded-md hover:bg-blue-600 hover:text-white transition-all text-sm">
+                    ${item.thai_word}
+                </button>
+            `).join('');
+        }
+    } catch (e) {
+        console.error("无法获取缓存列表", e);
+    }
+}
+// 渲染标签云
+function renderHistoryTags(list) {
+    const container = document.getElementById('word-tags-container');
+    container.innerHTML = list.map(item => `
+        <button onclick="fetchLocalDetail('${item.thai_word}')" 
+            class="history-tag px-3 py-1 bg-gray-50 hover:bg-blue-500 hover:text-white text-gray-600 rounded-md text-sm transition-all duration-200 border border-gray-200 shadow-sm">
+            ${item.thai_word}
+        </button>
+    `).join('');
+}
+
+// 本地搜索过滤功能
+function filterHistory() {
+    const term = document.getElementById('filter-history').value.toLowerCase();
+    const filtered = fullHistoryList.filter(item => 
+        item.thai_word.toLowerCase().includes(term)
+    );
+    renderHistoryTags(filtered);
+}
+        // 4. 获取本地详情 (免 Token)
+        async function fetchLocalDetail(word) {
+            const grid = document.getElementById('results-grid');
+            const loader = document.getElementById('loader');
+            
+            document.getElementById('search-section').classList.remove('hidden');
+            loader.classList.remove('hidden');
+            grid.innerHTML = '';
+
+            try {
+                const res = await fetch(`/api/words/detail/${encodeURIComponent(word)}`);
+                if (!res.ok) throw new Error("Not found");
+                const data = await res.json();
+                
+                renderCards([data]); 
+                window.scrollTo({ top: grid.offsetTop - 100, behavior: 'smooth' });
+            } catch (e) {
+                alert("获取本地详情失败");
+            } finally {
+                loader.classList.add('hidden');
+            }
+        }
+
+        // 5. 在线搜索逻辑
+        async function handleSearch() {
+            const input = document.getElementById('word-input').value;
+            const words = input.split(/[,，]/).map(w => w.trim()).filter(w => w);
+            if (!words.length) return;
+
+            const btn = document.getElementById('search-btn');
+            const loader = document.getElementById('loader');
+            const grid = document.getElementById('results-grid');
+
+            switchTab('search');
+            btn.disabled = true;
+            loader.classList.remove('hidden');
+            grid.innerHTML = '';
+
+            try {
+                const res = await fetch('/api/dictionary/batch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ words })
+                });
+                const data = await res.json();
+                
+                renderCards(data.results);
+                updateStats(); 
+            } catch (e) {
+                alert("生成失败，请检查后端服务");
+            } finally {
+                btn.disabled = false;
+                loader.classList.add('hidden');
+            }
+        }
+
+        // 6. 渲染词卡
+        function renderCards(cards) {
+            const grid = document.getElementById('results-grid');
+            cards.forEach(card => {
+                const cardHtml = `
+                    <div class="bg-white border rounded-xl shadow-sm hover:shadow-lg transition-all duration-300 overflow-hidden animate-fadeIn">
+                        <div class="bg-blue-50 p-4 border-b">
+                            <div class="flex justify-between items-start">
+                                <span class="text-2xl font-bold text-blue-800">${card.thai.word}</span>
+                                <span class="bg-blue-200 text-blue-700 text-xs px-2 py-1 rounded font-medium">${card.level || 'N/A'}</span>
+                            </div>
+                            <p class="text-gray-500 text-sm mt-1 font-mono">/ ${card.thai.pronunciation} /</p>
+                        </div>
+                        <div class="p-4 space-y-4">
+                            <div>
+                                <span class="text-[10px] font-bold text-blue-400 uppercase tracking-wider">释义</span>
+                                <p class="text-gray-700 text-sm leading-relaxed">${card.definitions.map(d => d.zh).join('；')}</p>
+                            </div>
+                            <div>
+                                <span class="text-[10px] font-bold text-blue-400 uppercase tracking-wider">常用短语</span>
+                                <ul class="text-xs text-gray-600 list-disc list-inside mt-1 space-y-1">
+                                    ${card.common_phrases ? card.common_phrases.slice(0, 3).map(p => `<li>${p.phrase}: <span class="text-gray-400">${p.translation}</span></li>`).join('') : '<li>暂无短语</li>'}
+                                </ul>
+                            </div>
+                            <div class="pt-3 border-t text-[10px] text-gray-400 flex justify-between items-center">
+                                <span class="bg-gray-100 px-2 py-0.5 rounded italic">${card.pos}</span>
+                                <span class="font-mono opacity-50 uppercase">ID: ${card.word_id.slice(0,8)}</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                grid.insertAdjacentHTML('beforeend', cardHtml);
+            });
+        }
+
+        // 初始化加载
+   
+        updateStats();        // 更新 Token 消耗统计
+refreshCacheStats();  // 初始化加载本地词库列表和总数
+    </script>
+    <script>
+async function forceSyncFromFirebase() {
+    if (!confirm('确定要清空本地所有缓存并从 Firebase 重新加载吗？此操作不可逆。')) {
+        return;
+    }
+
+    const btn = event.currentTarget;
+    const originalText = btn.innerHTML;
+    
+    try {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner animate-spin mr-1"></i> 正在同步...';
+        
+        const res = await fetch('/api/admin/force-sync-firebase', { method: 'POST' });
+        const data = await res.json();
+        
+        if (data.success) {
+            alert(data.message);
+            // 刷新页面状态和词库清单
+            loadWordList();
+            updateStats();
+        } else {
+            throw new Error(data.error);
+        }
+    } catch (e) {
+        alert('同步失败: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+    }
+}
+</script>
+</body>
+</html>
